@@ -259,6 +259,13 @@
         background: #fff3cd;
         color: #7a5b00;
       }
+      .cat {
+        margin: 16px 0 4px;
+        padding: 5px 10px;
+        background: #f2eee5;
+        border-radius: 8px;
+        font-size: 15px;
+      }
       .banner {
         display: flex;
         gap: 10px;
@@ -371,6 +378,7 @@
         <button data-tab="order" class="active">同事訂餐</button
         ><button class="admin-only hidden" data-tab="sessions">今日開單</button
         ><button class="admin-only hidden" data-tab="shops">餐廳／菜單</button
+        ><button class="admin-only hidden" data-tab="people">人員名單</button
         ><button class="admin-only hidden" data-tab="records">
           訂單統計／匯出</button
         ><button class="admin-only hidden" data-tab="bags">分袋管理</button>
@@ -446,6 +454,49 @@
       const KEY = "lunch-v4-firebase";
       const SUG = ["無糖", "一分糖", "微糖", "半糖", "少糖", "正常甜"];
       const ICE = ["溫", "熱", "常溫", "去冰", "微冰", "少冰", "正常冰"];
+      const SIZES = ["特大", "大", "中", "小"];
+      const MEAL_OPTS = ["加飯", "加辣", "少飯"];
+      // Excel 範本內的人員（可在「人員名單」一鍵填入）
+      const DEFAULT_PEOPLE = [
+        "汶蓉",
+        "采緹",
+        "欣蓉",
+        "于娟",
+        "老魏",
+        "小劉",
+        "文萱",
+        "舒惠",
+        "鴻陞",
+        "圓喆",
+        "金照",
+        "點工",
+        "陽林",
+        "傳承",
+        "東竣",
+        "勳林",
+        "阿維",
+        "唐業",
+        "日立",
+      ];
+      const names = (arr) => (arr || []).map((x) => x.name).join("+");
+      const sumPrice = (arr) =>
+        (arr || []).reduce((a, x) => a + Number(x.price || 0), 0);
+      // 單價 = 品項價 + 杯型加價 + 選項加價 + 加料加價
+      const unit = (l) =>
+        Number(l.price || 0) +
+        Number(l.sizeAdd || 0) +
+        sumPrice(l.opts) +
+        sumPrice(l.toppings);
+      const lineTotal = (l) => unit(l) * Number(l.qty || 0);
+      const specText = (l) =>
+        [l.size, l.sugar, l.ice, names(l.opts), names(l.toppings)]
+          .filter(Boolean)
+          .join("／");
+      const safeUrl = (u) =>
+        /^https?:\/\/\S+$/i.test(String(u || "").trim())
+          ? String(u).trim()
+          : "";
+      const paidOf = (o) => Number(o.paid || 0);
       const sample = () => ({
         shops: [
           {
@@ -501,6 +552,9 @@
         meal: { shopId: "", open: false, deadline: "", selected: [] },
         drink: { shopId: "", open: false, deadline: "", selected: [] },
       };
+      state.people = [];
+      let recFilter = { date: "latest", type: "all" },
+        openDetails = new Set();
       let tab = "order",
         shopEdit = null,
         editingOrder = null,
@@ -550,6 +604,7 @@
             order: orderView,
             sessions: sessionsView,
             shops: shopsView,
+            people: peopleView,
             records: recordsView,
             bags: bagsView,
           }[tab]();
@@ -580,17 +635,22 @@
               esc(l.name) +
               " × " +
               l.qty +
-              (l.sugar ? "／" + esc(l.sugar) : "") +
-              (l.ice ? "／" + esc(l.ice) : "") +
-              (l.toppings?.length
-                ? "／" + l.toppings.map((x) => esc(x.name)).join("+")
-                : ""),
+              (specText(l) ? "／" + esc(specText(l)) : "") +
+              (l.note ? "（備註：" + esc(l.note) + "）" : ""),
           )
           .join("<br>");
       }
+      function paidBadge(o) {
+        let p = paidOf(o),
+          t = Number(o.total || 0);
+        if (t > 0 && p >= t) return '<span class="pill">已付清</span>';
+        if (p > 0)
+          return `<span class="pill warn">已收 ${money(p)}，尚欠 ${money(t - p)}</span>`;
+        return '<span class="pill closed">未收款</span>';
+      }
       function myOrderCard(o) {
         let can = canChange(o);
-        return `<div class="stat my-order"><div class="row between"><strong>${esc(o.person)}｜${typeName(o.type)}｜${esc(o.shopName)}</strong><strong>${money(o.total)}</strong></div><div class="mini" style="margin:8px 0">${orderSummary(o)}</div>${o.note ? `<div class="mini muted">備註：${esc(o.note)}</div>` : ""}<div class="row" style="margin-top:8px">${can ? `<button onclick="showOrder('${o.type}','${o.id}')">修改</button><button class="danger" onclick="removeOrder('${o.id}')">取消訂單</button>` : '<span class="pill closed">已結單，無法修改</span>'}</div></div>`;
+        return `<div class="stat my-order"><div class="row between"><strong>${esc(o.person)}｜${typeName(o.type)}｜${esc(o.shopName)}</strong><strong>${money(o.total)}</strong></div><div class="mini" style="margin:8px 0">${orderSummary(o)}</div><div>${paidBadge(o)}</div>${o.note ? `<div class="mini muted">備註：${esc(o.note)}</div>` : ""}<div class="row" style="margin-top:8px">${can ? `<button onclick="showOrder('${o.type}','${o.id}')">修改</button><button class="danger" onclick="removeOrder('${o.id}')">取消訂單</button>` : '<span class="pill closed">已結單，無法修改</span>'}</div></div>`;
       }
       function orderView() {
         let me = myUid(),
@@ -668,6 +728,63 @@
         if (tab === "shops" && $("#editor")?.innerHTML.trim()) return;
         render();
       }
+      const mapLink = (sh) =>
+        safeUrl(sh.mapUrl)
+          ? `<p><a href="${esc(safeUrl(sh.mapUrl))}" target="_blank" rel="noopener noreferrer">📍 Google 地圖</a></p>`
+          : "";
+      function groupByCat(items) {
+        let order = [],
+          map = new Map();
+        for (let i of items) {
+          let c = i.cat || "";
+          if (!map.has(c)) {
+            map.set(c, []);
+            order.push(c);
+          }
+          map.get(c).push(i);
+        }
+        return order.map((c) => ({ cat: c, items: map.get(c) }));
+      }
+      function catHeading(c, many) {
+        return c || many ? `<h4 class="cat">${esc(c || "未分類")}</h4>` : "";
+      }
+      function productsHtml(t, sh, s) {
+        let g = groupByCat(sh.items.filter((i) => s.selected.includes(i.id)));
+        if (!g.length) return "<p>今天尚無可訂品項</p>";
+        return g
+          .map(
+            (x) =>
+              catHeading(x.cat, g.length > 1) +
+              x.items
+                .map(
+                  (i) =>
+                    `<div class="menu-item"><div><strong>${esc(i.name)}</strong><small>${money(i.price)}</small></div><button onclick="addLine('${t}','${i.id}')">加入</button></div>`,
+                )
+                .join(""),
+          )
+          .join("");
+      }
+      function personField(selected) {
+        let list = state.people || [];
+        if (!list.length)
+          return `<input id="person" type="text" placeholder="請輸入姓名" maxlength="50" value="${esc(selected)}">`;
+        let other = selected && !list.includes(selected);
+        return `<select id="person" onchange="personChanged()"><option value="">請選擇姓名</option>${list.map((n) => `<option value="${esc(n)}" ${n === selected ? "selected" : ""}>${esc(n)}</option>`).join("")}<option value="__other" ${other ? "selected" : ""}>其他（自行輸入姓名）</option></select><input id="personOther" type="text" placeholder="請輸入姓名" maxlength="50" class="${other ? "" : "hidden"}" style="margin-top:8px" value="${esc(other ? selected : "")}">`;
+      }
+      function personChanged() {
+        $("#personOther").classList.toggle(
+          "hidden",
+          $("#person").value !== "__other",
+        );
+      }
+      function readPerson() {
+        let el = $("#person");
+        if (el.tagName === "SELECT")
+          return el.value === "__other"
+            ? $("#personOther").value.trim()
+            : el.value;
+        return el.value.trim();
+      }
       function showOrder(t, oid) {
         let s = state.sessions[t],
           sh = shopBy(s.shopId),
@@ -691,15 +808,7 @@
         closedWarned = false;
         cart[t] = old ? structuredClone(old.lines) : [];
         $("#view").innerHTML =
-          `<div class="row between"><h2>${old ? "修改訂單｜" : ""}${typeName(t)}｜${esc(sh.name)}</h2><button class="secondary" onclick="render()">返回</button></div><section class="panel"><label>訂餐人姓名</label><input id="person" type="text" placeholder="請輸入姓名" maxlength="50" value="${esc(old ? old.person : rememberedName())}"><label>品項</label><div id="products">${
-            sh.items
-              .filter((i) => s.selected.includes(i.id))
-              .map(
-                (i) =>
-                  `<div class="menu-item"><div><strong>${esc(i.name)}</strong><small>${money(i.price)}</small></div><button onclick="addLine('${t}','${i.id}')">加入</button></div>`,
-              )
-              .join("") || "<p>今天尚無可訂品項</p>"
-          }</div></section><section class="panel"><h3>我的購物清單</h3><div id="cart"></div><label>整筆訂單備註</label><textarea id="orderNote" placeholder="例如：不要香菜、外帶等">${esc(old ? old.note : "")}</textarea><p class="right"><strong id="total">合計 $0</strong></p><button id="submitBtn" onclick="submitOrder('${t}')">${old ? "儲存修改" : "送出訂單"}</button></section>`;
+          `<div class="row between"><h2>${old ? "修改訂單｜" : ""}${typeName(t)}｜${esc(sh.name)}</h2><button class="secondary" onclick="render()">返回</button></div>${mapLink(sh)}<section class="panel"><label>訂餐人姓名</label>${personField(old ? old.person : rememberedName())}<label>品項</label><div id="products">${productsHtml(t, sh, s)}</div></section><section class="panel"><h3>我的購物清單</h3><div id="cart"></div><p class="right"><strong id="total">合計 $0</strong></p><button id="submitBtn" onclick="submitOrder('${t}')">${old ? "儲存修改" : "送出訂單"}</button></section>`;
         drawCart(t);
       }
       function addLine(t, id) {
@@ -711,11 +820,24 @@
           name: i.name,
           price: i.price,
           qty: 1,
-          sugar: sh.sugars[0] || "",
-          ice: sh.ices[0] || "",
+          size: "",
+          sizeAdd: 0,
+          sugar: (sh.sugars || [])[0] || "",
+          ice: (sh.ices || [])[0] || "",
           toppings: [],
+          opts: [],
+          note: "",
         });
         drawCart(t);
+      }
+      function drinkFields(sh, l, n) {
+        let sizes = sh.sizes || [];
+        return `<div class="grid">${sizes.length ? `<div><label>杯型</label><select onchange="setSize(${n},this.value)"><option value="">請選擇</option>${sizes.map((z) => `<option value="${esc(z.name)}" ${z.name === l.size ? "selected" : ""}>${esc(z.name)}杯${z.price ? "（+" + money(z.price) + "）" : ""}</option>`).join("")}</select></div>` : ""}<div><label>甜度</label><select onchange="cart.drink[${n}].sugar=this.value">${(sh.sugars || []).map((v) => `<option ${v === l.sugar ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div><div><label>冰量／溫度</label><select onchange="cart.drink[${n}].ice=this.value">${(sh.ices || []).map((v) => `<option ${v === l.ice ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div></div><label>加料（可複選，自動加價）</label><div class="choices">${(sh.toppings || []).map((tp) => `<label><input type="checkbox" ${l.toppings.some((x) => x.id === tp.id) ? "checked" : ""} onchange="toggleTop(${n},'${tp.id}',this.checked)">${esc(tp.name)} +${money(tp.price)}</label>`).join("") || "<small>此店無加料選項</small>"}</div>`;
+      }
+      function mealFields(sh, l, n) {
+        let ops = sh.mealOpts || [];
+        if (!ops.length) return "";
+        return `<label>選項</label><div class="choices">${ops.map((o) => `<label><input type="checkbox" ${(l.opts || []).some((x) => x.name === o.name) ? "checked" : ""} onchange="toggleOpt(${n},'${esc(o.name)}',this.checked)">${esc(o.name)}${o.price ? " +" + money(o.price) : ""}</label>`).join("")}</div>`;
       }
       function drawCart(t) {
         let sh = shopBy(state.sessions[t].shopId),
@@ -725,19 +847,20 @@
           cart[t]
             .map(
               (l, n) =>
-                `<div class="stat" style="margin:9px 0"><div class="row between"><strong>${esc(l.name)} · ${money(l.price)}</strong><button class="secondary" onclick="cart['${t}'].splice(${n},1);drawCart('${t}')">移除</button></div><label>數量</label><input class="qty" type="number" min="1" max="99" value="${l.qty}" onchange="cart['${t}'][${n}].qty=Math.max(1,Math.min(99,Number(this.value)||1));drawCart('${t}')">${t === "drink" ? `<div class="grid"><div><label>甜度</label><select onchange="cart.drink[${n}].sugar=this.value">${sh.sugars.map((v) => `<option ${v === l.sugar ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div><div><label>冰量／溫度</label><select onchange="cart.drink[${n}].ice=this.value">${sh.ices.map((v) => `<option ${v === l.ice ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div></div><label>加料（可複選，自動加價）</label><div class="choices">${sh.toppings.map((tp) => `<label><input type="checkbox" ${l.toppings.some((x) => x.id === tp.id) ? "checked" : ""} onchange="toggleTop(${n},'${tp.id}',this.checked)">${esc(tp.name)} +${money(tp.price)}</label>`).join("") || "<small>此店無加料選項</small>"}</div>` : ""}<small>小計 ${money((l.price + l.toppings.reduce((a, b) => a + b.price, 0)) * l.qty)}</small></div>`,
+                `<div class="stat" style="margin:9px 0"><div class="row between"><strong>${esc(l.name)} · ${money(l.price)}</strong><button class="secondary" onclick="cart['${t}'].splice(${n},1);drawCart('${t}')">移除</button></div><label>數量</label><input class="qty" type="number" min="1" max="99" value="${l.qty}" onchange="cart['${t}'][${n}].qty=Math.max(1,Math.min(99,Number(this.value)||1));drawCart('${t}')">${t === "drink" ? drinkFields(sh, l, n) : mealFields(sh, l, n)}<label>此品項備註</label><input type="text" maxlength="100" placeholder="例如：不要香菜、去冰" value="${esc(l.note)}" oninput="cart['${t}'][${n}].note=this.value"><p class="mini" style="margin:10px 0 0">單價 ${money(unit(l))} × ${l.qty} ＝ 小計 <strong>${money(lineTotal(l))}</strong></p></div>`,
             )
             .join("") || '<p class="muted">尚未加入品項</p>';
         $("#total").textContent =
-          "合計 " +
-          money(
-            cart[t].reduce(
-              (a, l) =>
-                a +
-                (l.price + l.toppings.reduce((v, x) => v + x.price, 0)) * l.qty,
-              0,
-            ),
+          "合計 " + money(cart[t].reduce((a, l) => a + lineTotal(l), 0));
+      }
+      function setSize(n, v) {
+        let l = cart.drink[n],
+          z = (shopBy(state.sessions.drink.shopId).sizes || []).find(
+            (x) => x.name === v,
           );
+        l.size = v;
+        l.sizeAdd = z ? Number(z.price || 0) : 0;
+        drawCart("drink");
       }
       function toggleTop(n, id, on) {
         let l = cart.drink[n],
@@ -748,22 +871,38 @@
           : l.toppings.filter((x) => x.id !== id);
         drawCart("drink");
       }
+      function toggleOpt(n, name, on) {
+        let l = cart.meal[n],
+          sh = shopBy(state.sessions.meal.shopId),
+          o = (sh.mealOpts || []).find((x) => x.name === name),
+          clash = { 加飯: "少飯", 少飯: "加飯" }[name];
+        l.opts = (l.opts || []).filter(
+          (x) => x.name !== name && x.name !== (on ? clash : ""),
+        );
+        if (on && o) l.opts.push({ ...o });
+        drawCart("meal");
+      }
       async function submitOrder(t) {
         if (submitting) return;
-        let person = $("#person").value.trim(),
+        let person = readPerson(),
           s = state.sessions[t],
           sh = shopBy(s.shopId);
-        if (!person) return toast("請輸入姓名", "warn");
+        if (!person) return toast("請選擇或輸入姓名", "warn");
         if (!active(t)) return toast("已結單，無法送出", "warn");
         if (!cart[t].length) return toast("請先加入餐點", "warn");
-        let lines = structuredClone(cart[t]),
-          total = lines.reduce(
-            (a, l) =>
-              a +
-              (l.price + l.toppings.reduce((v, x) => v + x.price, 0)) * l.qty,
-            0,
-          ),
-          note = $("#orderNote").value.trim(),
+        if (
+          t === "drink" &&
+          (sh.sizes || []).length &&
+          cart.drink.some((l) => !l.size)
+        )
+          return toast("請選擇每一杯飲料的杯型", "warn");
+        let lines = structuredClone(cart[t]).map((l) => ({
+            ...l,
+            note: String(l.note || "")
+              .trim()
+              .slice(0, 100),
+          })),
+          total = lines.reduce((a, l) => a + lineTotal(l), 0),
           editing = editingId,
           btn = $("#submitBtn");
         submitting = true;
@@ -773,10 +912,11 @@
         }
         try {
           if (editing) {
+            let old = state.orders.find((x) => x.id === editing);
             await updateDoc(doc(db, "orders", editing), {
               person,
               lines,
-              note,
+              note: old?.note || "",
               total,
             });
           } else {
@@ -789,9 +929,10 @@
               shopName: sh.name,
               person,
               lines,
-              note,
+              note: "",
               total,
               bag: 1,
+              paid: 0,
             });
           }
           rememberName(person);
@@ -835,6 +976,21 @@
           showBanner(friendly(e, "取消失敗"), "error", "submit");
         }
       }
+      function sessionItems(t, s, sh) {
+        let g = groupByCat(sh.items);
+        return g
+          .map(
+            (x) =>
+              catHeading(x.cat, g.length > 1) +
+              x.items
+                .map(
+                  (i) =>
+                    `<label class="choices"><input type="checkbox" ${s.selected.includes(i.id) ? "checked" : ""} onchange="selectItem('${t}','${i.id}',this.checked)">${esc(i.name)}　${money(i.price)}</label>`,
+                )
+                .join(""),
+          )
+          .join("");
+      }
       function sessionsView() {
         return `<h2>每日開單設定</h2><p class="muted">正餐與飲料可各自選店、選擇今日可訂品項、設定結單時間與開關。</p><div class="grid">${[
           "meal",
@@ -844,7 +1000,7 @@
             let s = state.sessions[t],
               shops = state.shops.filter((x) => x.type === t),
               sh = shopBy(s.shopId);
-            return `<section class="panel"><h3>${typeName(t)}</h3><label>今日店家</label><select onchange="setSessionShop('${t}',this.value)"><option value="">請選擇</option>${shops.map((x) => `<option value="${x.id}" ${x.id === s.shopId ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select><label>截止時間（可不填）</label><input type="datetime-local" value="${esc(s.deadline)}" onchange="state.sessions.${t}.deadline=this.value;save();render()"><label class="choices"><input type="checkbox" ${s.open ? "checked" : ""} onchange="state.sessions.${t}.open=this.checked;save();render()">開放訂餐</label><h3>今日可訂品項</h3><div class="row"><button class="secondary" onclick="selectAll('${t}',true)">全選</button><button class="secondary" onclick="selectAll('${t}',false)">全不選</button></div>${sh ? sh.items.map((i) => `<label class="choices"><input type="checkbox" ${s.selected.includes(i.id) ? "checked" : ""} onchange="selectItem('${t}','${i.id}',this.checked)">${esc(i.name)}　${money(i.price)}</label>`).join("") : '<p class="muted">請先選擇店家</p>'}<p><span class="pill ${active(t) ? "" : "closed"}">${active(t) ? "目前開放" : "目前關閉"}</span></p></section>`;
+            return `<section class="panel"><h3>${typeName(t)}</h3><label>今日店家</label><select onchange="setSessionShop('${t}',this.value)"><option value="">請選擇</option>${shops.map((x) => `<option value="${x.id}" ${x.id === s.shopId ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>${sh ? mapLink(sh) : ""}<label>截止時間（可不填）</label><input type="datetime-local" value="${esc(s.deadline)}" onchange="state.sessions.${t}.deadline=this.value;save();render()"><label class="choices"><input type="checkbox" ${s.open ? "checked" : ""} onchange="state.sessions.${t}.open=this.checked;save();render()">開放訂餐</label><h3>今日可訂品項</h3><div class="row"><button class="secondary" onclick="selectAll('${t}',true)">全選</button><button class="secondary" onclick="selectAll('${t}',false)">全不選</button></div>${sh ? sessionItems(t, s, sh) : '<p class="muted">請先選擇店家</p>'}<p><span class="pill ${active(t) ? "" : "closed"}">${active(t) ? "目前開放" : "目前關閉"}</span></p></section>`;
           })
           .join("")}</div>`;
       }
@@ -868,7 +1024,12 @@
         save();
       }
       function shopsView() {
-        return `<div class="row between"><h2>餐廳與菜單管理</h2><button onclick="newShop()">＋ 新增店家</button></div><div class="grid">${state.shops.map((s) => `<section class="panel"><h3>${esc(s.name)}</h3><p>${typeName(s.type)} · ${s.items.length} 個品項</p><div class="row"><button onclick="editShop('${s.id}')">編輯菜單</button><button class="danger" onclick="deleteShop('${s.id}')">刪除店家</button></div></section>`).join("")}</div><section id="editor"></section>`;
+        return `<div class="row between"><h2>餐廳與菜單管理</h2><button onclick="newShop()">＋ 新增店家</button></div><div class="grid">${state.shops
+          .map((s) => {
+            let cats = new Set(s.items.map((i) => i.cat).filter(Boolean)).size;
+            return `<section class="panel"><h3>${esc(s.name)}</h3><p>${typeName(s.type)} · ${s.items.length} 個品項${cats ? " · " + cats + " 個分類" : ""}</p>${mapLink(s)}<div class="row"><button onclick="editShop('${s.id}')">編輯菜單</button><button class="danger" onclick="deleteShop('${s.id}')">刪除店家</button></div></section>`;
+          })
+          .join("")}</div><section id="editor"></section>`;
       }
       function newShop() {
         let name = prompt("新店家名稱");
@@ -882,9 +1043,12 @@
           id: uid(),
           name: name.trim(),
           type,
+          mapUrl: "",
           items: [],
           sugars: type === "drink" ? [...SUG] : [],
           ices: type === "drink" ? [...ICE] : [],
+          sizes: [],
+          mealOpts: [],
           toppings: [],
         };
         state.shops.push(sh);
@@ -904,17 +1068,80 @@
         save();
         render();
       }
+      function menuText(s) {
+        let out = [],
+          cur = "";
+        for (let i of s.items) {
+          let c = i.cat || "";
+          if (c !== cur) {
+            out.push("# " + c);
+            cur = c;
+          }
+          out.push(i.name + "," + i.price);
+        }
+        return out.join("\n");
+      }
+      function optBox(kind, label, picked, price) {
+        let attr = kind === "size" ? "data-sp" : "data-mp";
+        return `<label><input type="checkbox" name="${kind}" value="${label}" ${picked ? "checked" : ""}>${label}${kind === "size" ? "杯" : ""}　加價 $<input type="number" ${attr}="${label}" min="0" max="1000" value="${price}" style="width:80px"></label>`;
+      }
       function editShop(id) {
         shopEdit = id;
         let s = shopBy(id);
         $("#editor").innerHTML =
-          `<section class="panel"><div class="row between"><h2>編輯｜${esc(s.name)}</h2><button class="secondary" onclick="render()">收起</button></div><label>店家名稱</label><input id="shopName" value="${esc(s.name)}"><h3>菜單品項</h3><p class="mini muted">每行一個品項，格式：名稱,價格</p><textarea id="itemsText" style="min-height:180px">${esc(s.items.map((i) => i.name + "," + i.price).join("\n"))}</textarea>${s.type === "drink" ? `<h3>甜度（勾選此店提供的選項）</h3><div class="choices">${SUG.map((v) => `<label><input type="checkbox" name="sugar" value="${v}" ${s.sugars.includes(v) ? "checked" : ""}>${v}</label>`).join("")}</div><h3>冰量／溫度</h3><div class="choices">${ICE.map((v) => `<label><input type="checkbox" name="ice" value="${v}" ${s.ices.includes(v) ? "checked" : ""}>${v}</label>`).join("")}</div><h3>加料清單</h3><p class="mini muted">每行一種加料，格式：名稱,加價</p><textarea id="topsText">${esc(s.toppings.map((x) => x.name + "," + x.price).join("\n"))}</textarea>` : ""}<p><button onclick="saveShop('${id}')">儲存店家與菜單</button></p></section>`;
+          `<section class="panel"><div class="row between"><h2>編輯｜${esc(s.name)}</h2><button class="secondary" onclick="render()">收起</button></div><label>店家名稱</label><input id="shopName" value="${esc(s.name)}"><label>Google 地圖網址（可不填）</label><input id="shopMap" type="text" placeholder="https://maps.app.goo.gl/..." value="${esc(s.mapUrl || "")}"><h3>菜單品項</h3><p class="mini muted">每行一個品項，格式：名稱,價格。想分類時，用「# 分類名稱」開頭的一行，下面的品項都屬於該分類（例如：# 招牌便當）。</p><textarea id="itemsText" style="min-height:220px">${esc(menuText(s))}</textarea>${
+            s.type === "drink"
+              ? `<h3>杯型（勾選此店開放的杯型，可設定加價）</h3><div class="choices">${SIZES.map(
+                  (v) => {
+                    let z = (s.sizes || []).find((x) => x.name === v);
+                    return optBox("size", v, !!z, z ? z.price : 0);
+                  },
+                ).join(
+                  "",
+                )}</div><h3>甜度（勾選此店提供的選項）</h3><div class="choices">${SUG.map((v) => `<label><input type="checkbox" name="sugar" value="${v}" ${s.sugars.includes(v) ? "checked" : ""}>${v}</label>`).join("")}</div><h3>冰量／溫度</h3><div class="choices">${ICE.map((v) => `<label><input type="checkbox" name="ice" value="${v}" ${s.ices.includes(v) ? "checked" : ""}>${v}</label>`).join("")}</div><h3>加料清單</h3><p class="mini muted">每行一種加料，格式：名稱,加價</p><textarea id="topsText">${esc(s.toppings.map((x) => x.name + "," + x.price).join("\n"))}</textarea>`
+              : `<h3>便當選項（勾選此店開放的選項，可設定加價）</h3><div class="choices">${MEAL_OPTS.map(
+                  (v) => {
+                    let z = (s.mealOpts || []).find((x) => x.name === v);
+                    return optBox("mopt", v, !!z, z ? z.price : 0);
+                  },
+                ).join("")}</div>`
+          }<p><button onclick="saveShop('${id}')">儲存店家與菜單</button></p></section>`;
         $("#editor").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      function parseMenu(text) {
+        let out = [],
+          bad = [],
+          cat = "";
+        text.split(/\r?\n/).forEach((raw, n) => {
+          let line = raw.replace(/，/g, ",");
+          if (!line.trim()) return;
+          if (/^\s*[#＃]/.test(line)) {
+            cat = line
+              .replace(/^\s*[#＃]\s*/, "")
+              .trim()
+              .slice(0, 30);
+            return;
+          }
+          let pos = line.lastIndexOf(","),
+            name = line.slice(0, pos).trim(),
+            price = Number(line.slice(pos + 1).trim());
+          if (pos < 1 || !name || !Number.isFinite(price) || price < 0) {
+            bad.push(n + 1);
+            return;
+          }
+          out.push({ name, price, cat });
+        });
+        if (bad.length)
+          throw Error(
+            "第 " + bad.join("、") + " 行格式錯誤，請使用「名稱,價格」",
+          );
+        return out;
       }
       function parseLines(text) {
         let out = [],
           bad = [];
-        text.split(/\r?\n/).forEach((line, n) => {
+        text.split(/\r?\n/).forEach((raw, n) => {
+          let line = raw.replace(/，/g, ",");
           if (!line.trim()) return;
           let pos = line.lastIndexOf(","),
             name = line.slice(0, pos).trim(),
@@ -931,18 +1158,48 @@
           );
         return out;
       }
+      function pickOpts(kind, attr, list) {
+        return list
+          .filter(
+            (v) =>
+              document.querySelector(`[name=${kind}][value="${v}"]`)?.checked,
+          )
+          .map((v) => {
+            let price = Number(
+              document.querySelector(`[${attr}="${v}"]`).value || 0,
+            );
+            if (!Number.isFinite(price) || price < 0 || price > 1000)
+              throw Error("加價請輸入 0～1000");
+            return { name: v, price };
+          });
+      }
       function saveShop(id) {
         let s = shopBy(id);
         try {
-          let items = parseLines($("#itemsText").value),
-            tops = s.type === "drink" ? parseLines($("#topsText").value) : [];
-          if (!$("#shopName").value.trim()) throw Error("店家名稱不可空白");
-          s.name = $("#shopName").value.trim();
-          s.items = items.map((i) => ({
-            ...i,
-            id: s.items.find((old) => old.name === i.name)?.id || uid(),
-          }));
+          let items = parseMenu($("#itemsText").value),
+            tops = s.type === "drink" ? parseLines($("#topsText").value) : [],
+            name = $("#shopName").value.trim(),
+            map = $("#shopMap").value.trim();
+          if (!name) throw Error("店家名稱不可空白");
+          if (map && (!safeUrl(map) || map.length > 500))
+            throw Error("Google 地圖網址必須以 http:// 或 https:// 開頭");
+          s.name = name;
+          s.mapUrl = map;
+          let used = new Set();
+          s.items = items.map((i) => {
+            let old =
+              s.items.find(
+                (o) =>
+                  o.name === i.name &&
+                  (o.cat || "") === i.cat &&
+                  !used.has(o.id),
+              ) || s.items.find((o) => o.name === i.name && !used.has(o.id));
+            let nid = old?.id || uid();
+            used.add(nid);
+            return { ...i, id: nid };
+          });
           if (s.type === "drink") {
+            s.sizes = pickOpts("size", "data-sp", SIZES);
             s.sugars = [
               ...document.querySelectorAll("[name=sugar]:checked"),
             ].map((x) => x.value);
@@ -953,6 +1210,8 @@
               ...i,
               id: s.toppings.find((old) => old.name === i.name)?.id || uid(),
             }));
+          } else {
+            s.mealOpts = pickOpts("mopt", "data-mp", MEAL_OPTS);
           }
           for (let t of ["meal", "drink"])
             if (state.sessions[t].shopId === id)
@@ -966,44 +1225,113 @@
           toast(e.message, "warn");
         }
       }
+      function peopleView() {
+        let n = (state.people || []).length;
+        return `<h2>人員名單</h2><p class="muted">同事下單時用下拉選單選擇姓名；每行一個姓名。匯出 Excel 時依這份名單對應，不在名單內的人會歸到「其他」。</p><section class="panel"><textarea id="peopleText" style="min-height:280px">${esc((state.people || []).join("\n"))}</textarea><div class="row" style="margin-top:12px"><button onclick="savePeople()">儲存名單</button><button class="secondary" onclick="fillTemplatePeople()">加入 Excel 範本的人員</button></div><p class="mini muted">目前 ${n} 人。名單是空的時候，同事下單會改成自己輸入姓名。注意：名單會顯示給所有打開網站的人，建議用暱稱或名字即可。</p></section>`;
+      }
+      function fillTemplatePeople() {
+        let el = $("#peopleText"),
+          cur = el.value
+            .split(/\r?\n/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+        el.value = [...new Set([...DEFAULT_PEOPLE, ...cur])].join("\n");
+      }
+      function savePeople() {
+        let list = [
+          ...new Set(
+            $("#peopleText")
+              .value.split(/\r?\n/)
+              .map((x) => x.trim())
+              .filter(Boolean),
+          ),
+        ];
+        if (list.some((x) => x.length > 50))
+          return toast("姓名請在 50 字以內", "warn");
+        if (list.length > 300) return toast("名單最多 300 人", "warn");
+        state.people = list;
+        save();
+        toast("名單已儲存", "ok");
+      }
+      function setRecFilter(k, v) {
+        recFilter[k] = v;
+        drawRecords();
+      }
+      function toggleOpen(id, on) {
+        if (on) openDetails.add(id);
+        else openDetails.delete(id);
+      }
+      async function setPaid(id, v) {
+        if (!isAdmin) return;
+        let n = Number(v);
+        if (!Number.isFinite(n) || n < 0 || n > 100000) {
+          toast("已收金額請輸入 0～100000", "warn");
+          drawRecords();
+          return;
+        }
+        try {
+          await updateDoc(doc(db, "orders", id), { paid: n });
+          toast("已記錄收款", "ok");
+        } catch (e) {
+          showBanner(friendly(e, "記錄收款失敗"), "error", "pay");
+        }
+      }
       function recordsView() {
         let dates = [...new Set(state.orders.map((o) => o.date))]
           .sort()
           .reverse();
+        if (
+          recFilter.date === "latest" ||
+          (recFilter.date !== "all" && !dates.includes(recFilter.date))
+        )
+          recFilter.date = dates[0] || "all";
+        let sel = (a, b) => (a === b ? "selected" : "");
         return (
-          `<div class="row between"><h2>訂單統計與 Excel 匯出</h2><div class="row"><button onclick="exportCSV()">匯出 Excel 可開啟的 CSV</button><button class="secondary" onclick="exportBackup()">備份全部資料 JSON</button></div></div><section class="panel"><div class="row"><div><label>日期</label><select id="filterDate" onchange="drawRecords()"><option value="all">全部日期</option>${dates.map((d) => `<option>${d}</option>`).join("")}</select></div><div><label>類型</label><select id="filterType" onchange="drawRecords()"><option value="all">全部</option><option value="meal">正餐</option><option value="drink">飲料</option></select></div></div><div id="report"></div></section><section class="panel"><h3>資料管理</h3><p class="muted mini">資料保存在 Firebase。可下載 JSON 備份；正式版不提供整批覆寫／清空資料。</p></section>` +
+          `<div class="row between"><h2>訂單統計與匯出</h2><div class="row"><button onclick="exportXlsx()">匯出 Excel（.xlsx）</button><button class="secondary" onclick="exportCSV()">匯出 CSV</button><button class="secondary" onclick="exportBackup()">備份 JSON</button></div></div><section class="panel"><div class="row"><div><label>日期</label><select onchange="setRecFilter('date',this.value)"><option value="all" ${sel(recFilter.date, "all")}>全部日期</option>${dates.map((d) => `<option value="${esc(d)}" ${sel(recFilter.date, d)}>${esc(d)}</option>`).join("")}</select></div><div><label>類型</label><select onchange="setRecFilter('type',this.value)"><option value="all" ${sel(recFilter.type, "all")}>全部</option><option value="meal" ${sel(recFilter.type, "meal")}>正餐</option><option value="drink" ${sel(recFilter.type, "drink")}>飲料</option></select></div></div><p class="mini muted">Excel 會匯出所選日期的正餐＋飲料（選「全部日期」時，匯出最新的一天）。</p><div id="report"></div></section><section class="panel"><h3>資料管理</h3><p class="muted mini">資料保存在 Firebase。可下載 JSON 備份；正式版不提供整批覆寫／清空資料。</p></section>` +
           (setTimeout(drawRecords, 0), "")
         );
       }
       function filtered() {
-        let d = $("#filterDate")?.value || "all",
-          t = $("#filterType")?.value || "all";
         return state.orders.filter(
-          (o) => (d === "all" || o.date === d) && (t === "all" || o.type === t),
+          (o) =>
+            (recFilter.date === "all" || o.date === recFilter.date) &&
+            (recFilter.type === "all" || o.type === recFilter.type),
         );
       }
       function drawRecords() {
         let e = $("#report");
         if (!e) return;
-        let orders = filtered(),
-          sum = orders.reduce((a, o) => a + o.total, 0),
+        let orders = filtered()
+            .slice()
+            .sort((a, b) =>
+              String(a.createdAt).localeCompare(String(b.createdAt)),
+            ),
+          sum = orders.reduce((a, o) => a + Number(o.total || 0), 0),
+          got = orders.reduce((a, o) => a + paidOf(o), 0),
+          owed = orders.reduce(
+            (a, o) => a + Math.max(0, Number(o.total || 0) - paidOf(o)),
+            0,
+          ),
           counts = {};
         for (let o of orders)
           for (let l of o.lines) {
-            let k = [
-              o.shopName,
-              l.name,
-              l.sugar,
-              l.ice,
-              (l.toppings || []).map((t) => t.name).join("+"),
-            ].join(" / ");
+            let k =
+              [o.shopName, l.name, specText(l)].filter(Boolean).join(" / ") +
+              (l.note ? "（" + l.note + "）" : "");
             counts[k] = (counts[k] || 0) + l.qty;
           }
-        e.innerHTML = `<div class="grid" style="margin:18px 0"><div class="stat"><small>訂單筆數</small><h2>${orders.length}</h2></div><div class="stat"><small>總金額</small><h2>${money(sum)}</h2></div></div><h3>餐點數量統計</h3><div class="scroll"><table><tr><th>餐點與規格</th><th>數量</th></tr>${
+        e.innerHTML = `<div class="grid" style="margin:18px 0"><div class="stat"><small>訂單筆數</small><h2>${orders.length}</h2></div><div class="stat"><small>總金額</small><h2>${money(sum)}</h2></div><div class="stat"><small>已收</small><h2>${money(got)}</h2></div><div class="stat"><small>尚未收</small><h2>${money(owed)}</h2></div></div><h3>餐點數量統計</h3><div class="scroll"><table><tr><th>餐點與規格</th><th>數量</th></tr>${
           Object.entries(counts)
             .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`)
             .join("") || '<tr><td colspan="2">沒有資料</td></tr>'
-        }</table></div><h3>每人訂單明細（點擊展開／收起）</h3>${orders.map((o) => `<details class="detail-panel"><summary>${esc(o.person)}｜${typeName(o.type)}｜${esc(o.shopName)}｜${money(o.total)}　<span class="muted mini">${esc(o.date)} · 第${Number(o.bag || 1)}袋</span></summary><div class="scroll"><table><tr><th>餐點</th><th>規格</th><th>數量</th><th>小計</th></tr>${o.lines.map((l) => `<tr><td>${esc(l.name)}</td><td>${esc([l.sugar, l.ice, (l.toppings || []).map((x) => x.name).join("+")].filter(Boolean).join("／"))}</td><td>${l.qty}</td><td>${money((Number(l.price) + (l.toppings || []).reduce((a, x) => a + Number(x.price), 0)) * l.qty)}</td></tr>`).join("")}</table></div><p class="mini">備註：${esc(o.note || "無")}</p><p><button class="danger" onclick="removeOrder('${o.id}')">刪除此訂單</button></p></details>`).join("") || '<p class="muted">沒有資料</p>'}`;
+        }</table></div><h3>每人訂單明細（點擊展開／收起，可記錄收款）</h3>${
+          orders
+            .map(
+              (o) =>
+                `<details class="detail-panel" ${openDetails.has(o.id) ? "open" : ""} ontoggle="toggleOpen('${o.id}',this.open)"><summary>${esc(o.person)}｜${typeName(o.type)}｜${esc(o.shopName)}｜${money(o.total)} ${paidBadge(o)}　<span class="muted mini">${esc(o.date)} · 第${bagNum(o)}袋</span></summary><div class="scroll"><table><tr><th>餐點</th><th>規格</th><th>數量</th><th>小計</th></tr>${o.lines.map((l) => `<tr><td>${esc(l.name)}</td><td>${esc(specText(l))}${l.note ? `<br><span class="muted mini">備註：${esc(l.note)}</span>` : ""}</td><td>${l.qty}</td><td>${money(lineTotal(l))}</td></tr>`).join("")}</table></div>${o.note ? `<p class="mini">整筆備註：${esc(o.note)}</p>` : ""}<div class="row" style="margin-top:8px"><label style="margin:0">已收金額</label><input type="number" min="0" max="100000" value="${paidOf(o)}" style="width:110px" onchange="setPaid('${o.id}',this.value)"><button class="secondary" onclick="setPaid('${o.id}',${Number(o.total) || 0})">收全額 ${money(o.total)}</button><button class="secondary" onclick="setPaid('${o.id}',0)">清除</button><button class="danger" onclick="removeOrder('${o.id}')">刪除此訂單</button></div></details>`,
+            )
+            .join("") || '<p class="muted">沒有資料</p>'
+        }`;
       }
       // 分袋管理：依日期、正餐／飲料、店家分組；整筆訂單（同一人）分配一袋。
       let bagFilter = { date: "all", type: "meal", shop: "all" };
@@ -1085,19 +1413,18 @@
                 lines = new Map();
               for (let o of g.orders)
                 for (let l of o.lines) {
-                  let spec = [
-                      l.sugar,
-                      l.ice,
-                      (l.toppings || []).map((x) => x.name).join("+"),
-                    ]
-                      .filter(Boolean)
-                      .join("／"),
+                  let spec = specText(l),
                     k = l.name + "|" + spec;
                   if (!lines.has(k))
                     lines.set(k, { name: l.name, spec, qty: 0, people: [] });
                   let item = lines.get(k);
                   item.qty += Number(l.qty);
-                  item.people.push(o.person + " × " + l.qty);
+                  item.people.push(
+                    o.person +
+                      " × " +
+                      l.qty +
+                      (l.note ? "（" + l.note + "）" : ""),
+                  );
                 }
               return `<div class="bag-card"><div class="bag-head"><h3>第 ${g.bag} 袋｜${esc(g.shop)}</h3><span class="pill">${esc(g.date)} · ${g.orders.length} 筆 · ${qty} 份</span></div><p class="mini"><strong>人員：</strong>${g.orders.map((o) => esc(o.person)).join("、")}</p>${[...lines.values()].map((l) => `<div class="bag-line"><div><strong>${esc(l.name)} × ${l.qty}</strong>${l.spec ? `<small>｜${esc(l.spec)}</small>` : ""}<div class="mini muted">${l.people.map(esc).join("、")}</div></div></div>`).join("")}<p class="right"><strong>本袋合計 ${money(total)}</strong></p>${g.orders
                 .filter((o) => o.note)
@@ -1119,8 +1446,10 @@
             "袋號",
             "姓名",
             "餐點",
+            "杯型",
             "甜度",
             "冰量",
+            "選項",
             "加料",
             "數量",
             "小計",
@@ -1128,7 +1457,7 @@
           ],
         ];
         for (let o of bagOrders())
-          for (let l of o.lines) {
+          for (let l of o.lines)
             rows.push([
               o.date,
               o.type === "meal" ? "正餐" : "飲料",
@@ -1136,19 +1465,18 @@
               bagNum(o),
               o.person,
               l.name,
+              l.size || "",
               l.sugar || "",
               l.ice || "",
-              (l.toppings || []).map((t) => t.name).join("+"),
+              names(l.opts),
+              names(l.toppings),
               l.qty,
-              (Number(l.price) +
-                (l.toppings || []).reduce((a, x) => a + Number(x.price), 0)) *
-                l.qty,
-              o.note || "",
+              lineTotal(l),
+              [l.note, o.note].filter(Boolean).join("；"),
             ]);
-          }
         download(
           "分袋清單-" + new Date().toLocaleDateString("sv-SE") + ".csv",
-          "\ufeff" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n"),
+          "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n"),
           "text/csv;charset=utf-8",
         );
       }
@@ -1179,17 +1507,20 @@
             "餐點",
             "單價",
             "數量",
+            "杯型",
             "甜度",
             "冰量／溫度",
+            "選項",
             "加料",
-            "加料單價合計",
+            "加價合計",
             "小計",
+            "品項備註",
             "整筆備註",
+            "此訂單已收",
           ],
         ];
         for (let o of filtered())
-          for (let l of o.lines) {
-            let top = l.toppings.reduce((a, x) => a + x.price, 0);
+          for (let l of o.lines)
             rows.push([
               o.date,
               o.createdAt,
@@ -1199,19 +1530,425 @@
               l.name,
               l.price,
               l.qty,
-              l.sugar,
-              l.ice,
-              l.toppings.map((x) => x.name).join("+"),
-              top,
-              (l.price + top) * l.qty,
-              o.note,
+              l.size || "",
+              l.sugar || "",
+              l.ice || "",
+              names(l.opts),
+              names(l.toppings),
+              unit(l) - Number(l.price || 0),
+              lineTotal(l),
+              l.note || "",
+              o.note || "",
+              paidOf(o),
             ]);
-          }
         download(
           "訂餐明細-" + new Date().toLocaleDateString("sv-SE") + ".csv",
-          "\ufeff" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n"),
+          "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n"),
           "text/csv;charset=utf-8",
         );
+      }
+      // ===== Excel（.xlsx）匯出：不需外部套件，自行產生檔案 =====
+      const CRC_T = (() => {
+        let t = new Uint32Array(256);
+        for (let n = 0; n < 256; n++) {
+          let c = n;
+          for (let k = 0; k < 8; k++)
+            c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+          t[n] = c >>> 0;
+        }
+        return t;
+      })();
+      function crc32(b) {
+        let c = 0xffffffff;
+        for (let i = 0; i < b.length; i++)
+          c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      }
+      function zipStore(files) {
+        const enc = new TextEncoder(),
+          u16 = (v) => [v & 255, (v >>> 8) & 255],
+          u32 = (v) => [
+            v & 255,
+            (v >>> 8) & 255,
+            (v >>> 16) & 255,
+            (v >>> 24) & 255,
+          ];
+        let parts = [],
+          central = [],
+          offset = 0;
+        for (let f of files) {
+          let name = enc.encode(f.name),
+            data = enc.encode(f.text),
+            crc = crc32(data),
+            head = new Uint8Array([
+              0x50,
+              0x4b,
+              3,
+              4,
+              ...u16(20),
+              ...u16(0x0800),
+              ...u16(0),
+              ...u16(0),
+              ...u16(0x21),
+              ...u32(crc),
+              ...u32(data.length),
+              ...u32(data.length),
+              ...u16(name.length),
+              ...u16(0),
+            ]);
+          parts.push(head, name, data);
+          central.push(
+            new Uint8Array([
+              0x50,
+              0x4b,
+              1,
+              2,
+              ...u16(20),
+              ...u16(20),
+              ...u16(0x0800),
+              ...u16(0),
+              ...u16(0),
+              ...u16(0x21),
+              ...u32(crc),
+              ...u32(data.length),
+              ...u32(data.length),
+              ...u16(name.length),
+              ...u16(0),
+              ...u16(0),
+              ...u16(0),
+              ...u16(0),
+              ...u32(0),
+              ...u32(offset),
+            ]),
+            name,
+          );
+          offset += head.length + name.length + data.length;
+        }
+        let cdSize = central.reduce((a, x) => a + x.length, 0),
+          end = new Uint8Array([
+            0x50,
+            0x4b,
+            5,
+            6,
+            ...u16(0),
+            ...u16(0),
+            ...u16(files.length),
+            ...u16(files.length),
+            ...u32(cdSize),
+            ...u32(offset),
+            ...u16(0),
+          ]);
+        return new Blob([...parts, ...central, end], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        });
+      }
+      const xmlEsc = (v) =>
+        String(v)
+          .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      const colName = (c) => {
+        let s = "";
+        while (c > 0) {
+          s = String.fromCharCode(65 + ((c - 1) % 26)) + s;
+          c = Math.floor((c - 1) / 26);
+        }
+        return s;
+      };
+      function xlsxStyles() {
+        const fonts = [],
+          fills = [
+            '<fill><patternFill patternType="none"/></fill>',
+            '<fill><patternFill patternType="gray125"/></fill>',
+          ],
+          borders = [],
+          xfs = [],
+          idx = (arr, x) => {
+            let i = arr.indexOf(x);
+            if (i < 0) {
+              arr.push(x);
+              i = arr.length - 1;
+            }
+            return i;
+          },
+          side = (n, st) =>
+            st ? `<${n} style="${st}"><color auto="1"/></${n}>` : `<${n}/>`;
+        const get = (o) => {
+          let font = `<font>${o.b ? "<b/>" : ""}<sz val="${o.sz || 14}"/>${o.color ? `<color rgb="FF${o.color}"/>` : ""}<name val="標楷體"/><family val="1"/></font>`,
+            fill = o.fill
+              ? `<fill><patternFill patternType="solid"><fgColor rgb="FF${o.fill}"/><bgColor indexed="64"/></patternFill></fill>`
+              : null,
+            bd = o.bd || {},
+            border = `<border>${side("left", bd.l)}${side("right", bd.r)}${side("top", bd.t)}${side("bottom", bd.b)}<diagonal/></border>`,
+            xf = `<xf numFmtId="0" fontId="${idx(fonts, font)}" fillId="${fill ? idx(fills, fill) : 0}" borderId="${idx(borders, border)}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${o.h || "center"}" vertical="center"${o.wrap ? ' wrapText="1"' : ""}/></xf>`;
+          return idx(xfs, xf);
+        };
+        get({ sz: 12 }); // 預設樣式（索引 0）
+        const xml = () =>
+          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="${fonts.length}">${fonts.join("")}</fonts><fills count="${fills.length}">${fills.join("")}</fills><borders count="${borders.length}">${borders.join("")}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+        return { get, xml };
+      }
+      function sheetXml(grid, merges, widths) {
+        let maxR = grid.length - 1,
+          rows = [];
+        for (let r = 1; r <= maxR; r++) {
+          let row = grid[r];
+          if (!row) continue;
+          let cs = [];
+          row.forEach((cell, c) => {
+            if (!cell) return;
+            let ref = colName(c) + r;
+            if (cell.f != null)
+              cs.push(
+                `<c r="${ref}" s="${cell.s}"><f>${xmlEsc(cell.f)}</f><v>${Number(cell.v) || 0}</v></c>`,
+              );
+            else if (typeof cell.v === "number")
+              cs.push(`<c r="${ref}" s="${cell.s}"><v>${cell.v}</v></c>`);
+            else if (cell.v == null || cell.v === "")
+              cs.push(`<c r="${ref}" s="${cell.s}"/>`);
+            else
+              cs.push(
+                `<c r="${ref}" s="${cell.s}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(cell.v)}</t></is></c>`,
+              );
+          });
+          rows.push(`<row r="${r}">${cs.join("")}</row>`);
+        }
+        return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="19.8"/><cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${rows.join("")}</sheetData>${merges.length ? `<mergeCells count="${merges.length}">${merges.map((m) => `<mergeCell ref="${m}"/>`).join("")}</mergeCells>` : ""}<pageMargins left="0.5" right="0.5" top="0.7" bottom="0.7" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+      }
+      function buildXlsx(sheetName, grid, merges, widths, styles) {
+        const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+        return zipStore([
+          {
+            name: "[Content_Types].xml",
+            text:
+              head +
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+          },
+          {
+            name: "_rels/.rels",
+            text:
+              head +
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+          },
+          {
+            name: "xl/workbook.xml",
+            text:
+              head +
+              `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xmlEsc(sheetName)}" sheetId="1" r:id="rId1"/></sheets><calcPr fullCalcOnLoad="1"/></workbook>`,
+          },
+          {
+            name: "xl/_rels/workbook.xml.rels",
+            text:
+              head +
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+          },
+          { name: "xl/styles.xml", text: styles.xml() },
+          {
+            name: "xl/worksheets/sheet1.xml",
+            text: sheetXml(grid, merges, widths),
+          },
+        ]);
+      }
+      const lineLabel = (l) =>
+        l.name +
+        (specText(l) ? "（" + specText(l) + "）" : "") +
+        (l.note ? "［" + l.note + "］" : "");
+      // 把某一天的訂單整理成「每人一區塊」：分袋／姓名／便當／飲料／總計／已收
+      function xlsxData(orders) {
+        let roster = state.people || [],
+          byName = new Map();
+        for (let o of orders) {
+          let g = byName.get(o.person);
+          if (!g) {
+            g = {
+              name: o.person,
+              meals: [],
+              drinks: [],
+              mealBag: null,
+              drinkBag: null,
+              paid: 0,
+            };
+            byName.set(o.person, g);
+          }
+          if (o.type === "meal") {
+            g.meals.push(...(o.lines || []));
+            if (g.mealBag == null) g.mealBag = bagNum(o);
+          } else {
+            g.drinks.push(...(o.lines || []));
+            if (g.drinkBag == null) g.drinkBag = bagNum(o);
+          }
+          g.paid += paidOf(o);
+        }
+        let all = [...byName.values()];
+        all.forEach((g) => (g.bag = g.mealBag ?? g.drinkBag ?? 1));
+        let known = all
+            .filter((g) => roster.includes(g.name))
+            .sort(
+              (a, b) =>
+                a.bag - b.bag ||
+                roster.indexOf(a.name) - roster.indexOf(b.name),
+            ),
+          others = all
+            .filter((g) => !roster.includes(g.name))
+            .sort((a, b) => a.name.localeCompare(b.name, "zh-TW")),
+          groups = [];
+        for (let g of known) {
+          let last = groups[groups.length - 1];
+          if (last && last.label === g.bag) last.people.push(g);
+          else groups.push({ label: g.bag, people: [g] });
+        }
+        if (others.length) groups.push({ label: "其他", people: others });
+        return groups;
+      }
+      function exportXlsx() {
+        if (!isAdmin) return;
+        let dates = [...new Set(state.orders.map((o) => o.date))]
+            .sort()
+            .reverse(),
+          date = recFilter.date === "all" ? dates[0] : recFilter.date;
+        if (!date) return toast("目前沒有訂單可匯出", "warn");
+        if (recFilter.date === "all")
+          toast("已選「全部日期」，Excel 只匯出最新的 " + date, "warn");
+        let groups = xlsxData(state.orders.filter((o) => o.date === date)),
+          S = xlsxStyles(),
+          grid = [null],
+          merges = [],
+          pal = [
+            { main: "FBE5D6", tot: "F8CBAD" },
+            { main: "E2EFDA", tot: "C6E0B4" },
+          ],
+          put = (r, c, cell) => {
+            (grid[r] = grid[r] || [])[c] = cell;
+          },
+          thin = { l: "thin", r: "thin", t: "thin", b: "thin" },
+          hdr = S.get({ b: 1, fill: "E7E6E6", bd: thin });
+        [
+          "分袋",
+          "",
+          "便當",
+          "價位",
+          "數量",
+          "金額",
+          "飲料",
+          "價位",
+          "數量",
+          "金額",
+          "總計",
+          "已收",
+        ].forEach((v, i) => put(1, i + 1, { v, s: hdr }));
+        let r = 2;
+        groups.forEach((grp, gi) => {
+          let p = pal[gi % 2],
+            gStart = r;
+          grp.people.forEach((g, pi) => {
+            let n = Math.max(g.meals.length, g.drinks.length, 1),
+              a = r,
+              b = r + n - 1,
+              total = [...g.meals, ...g.drinks].reduce(
+                (x, l) => x + lineTotal(l),
+                0,
+              );
+            for (let i = 0; i < n; i++) {
+              let row = r + i,
+                m = g.meals[i],
+                d = g.drinks[i],
+                top = i === 0 ? "medium" : "thin",
+                bd = { l: "thin", r: "thin", t: top, b: "thin" },
+                txt = S.get({ b: 1, fill: p.main, h: "left", wrap: 1, bd }),
+                ctr = S.get({ b: 1, fill: p.main, bd }),
+                tot = S.get({
+                  b: 1,
+                  fill: p.tot,
+                  bd: { l: "thin", r: "medium", t: top, b: "thin" },
+                });
+              put(row, 1, {
+                v: "",
+                s: S.get({
+                  b: 1,
+                  fill: p.main,
+                  bd: {
+                    l: "thin",
+                    r: "medium",
+                    t: gi === 0 && pi === 0 && i === 0 ? "thin" : top,
+                    b: "thin",
+                  },
+                }),
+              });
+              put(row, 2, {
+                v: i === 0 ? g.name : "",
+                s: S.get({
+                  b: 1,
+                  fill: p.main,
+                  bd: { l: "medium", r: "thin", t: "medium", b: "medium" },
+                }),
+              });
+              put(row, 3, { v: m ? lineLabel(m) : "", s: txt });
+              put(row, 4, { v: m ? unit(m) : "", s: ctr });
+              put(row, 5, { v: m ? Number(m.qty) : "", s: ctr });
+              put(row, 6, {
+                f: `D${row}*E${row}`,
+                v: m ? lineTotal(m) : 0,
+                s: ctr,
+              });
+              put(row, 7, { v: d ? lineLabel(d) : "", s: txt });
+              put(row, 8, { v: d ? unit(d) : "", s: ctr });
+              put(row, 9, { v: d ? Number(d.qty) : "", s: ctr });
+              put(row, 10, {
+                f: `H${row}*I${row}`,
+                v: d ? lineTotal(d) : 0,
+                s: ctr,
+              });
+              put(
+                row,
+                11,
+                i === 0
+                  ? { f: `SUM(F${a}:F${b})+SUM(J${a}:J${b})`, v: total, s: tot }
+                  : { v: "", s: tot },
+              );
+              put(row, 12, { v: i === 0 && g.paid > 0 ? g.paid : "", s: ctr });
+            }
+            if (n > 1) {
+              merges.push(`B${a}:B${b}`, `K${a}:K${b}`);
+            }
+            r += n;
+          });
+          put(gStart, 1, { v: grp.label, s: grid[gStart][1].s });
+          if (r - 1 > gStart) merges.push(`A${gStart}:A${r - 1}`);
+        });
+        let last = r - 1,
+          t = r,
+          plain = S.get({ sz: 12, b: 1 }),
+          green = S.get({ sz: 14, b: 1, fill: "C6EFCE", color: "006100" });
+        put(t, 3, { v: "日期：" + date, s: plain });
+        for (let [c, col] of [
+          [5, "E"],
+          [6, "F"],
+          [9, "I"],
+          [10, "J"],
+        ])
+          put(t, c, { f: `SUM(${col}2:${col}${last})`, v: 0, s: plain });
+        put(t, 11, { f: `SUM(K2:K${last})`, v: 0, s: green });
+        put(t, 12, { f: `SUM(L2:L${last})`, v: 0, s: green });
+        put(t + 1, 6, { v: "時間", s: plain });
+        put(t + 1, 10, { v: "時間", s: plain });
+        // 預先算好合計，讓不重新計算的檢視器也看得到數字
+        let sums = { 5: 0, 6: 0, 9: 0, 10: 0, 11: 0, 12: 0 };
+        for (let row = 2; row <= last; row++)
+          for (let c of [5, 6, 9, 10, 11, 12]) {
+            let cell = grid[row]?.[c];
+            if (cell && cell.v !== "") sums[c] += Number(cell.v) || 0;
+          }
+        for (let c of [5, 6, 9, 10, 11, 12]) grid[t][c].v = sums[c];
+        let blob = buildXlsx(
+          "便當",
+          grid,
+          merges,
+          [7.8, 10, 33.4, 7.8, 7.8, 9, 37.3, 7.2, 6, 8.9, 9, 8],
+          S,
+        );
+        download("訂餐-" + date + ".xlsx", blob, blob.type);
       }
       function exportBackup() {
         if (!isAdmin) return;
@@ -1302,6 +2039,7 @@
         let payload = {
           shops: structuredClone(state.shops),
           sessions: structuredClone(state.sessions),
+          people: [...(state.people || [])],
         };
         configWrite = configWrite
           .then(() => setDoc(doc(db, "public", "config"), payload))
@@ -1328,8 +2066,10 @@
               let data = snap.data();
               state.shops = data.shops || [];
               state.sessions = data.sessions || state.sessions;
+              state.people = data.people || [];
             } else {
               state.shops = [];
+              state.people = [];
               state.sessions = {
                 meal: { shopId: "", open: false, deadline: "", selected: [] },
                 drink: { shopId: "", open: false, deadline: "", selected: [] },
@@ -1428,6 +2168,15 @@
       // Inline handlers in module scripts are not global: explicitly expose the V4 UI callbacks.
       Object.assign(window, {
         showOrder,
+        personChanged,
+        setSize,
+        toggleOpt,
+        setPaid,
+        toggleOpen,
+        setRecFilter,
+        savePeople,
+        fillTemplatePeople,
+        exportXlsx,
         addLine,
         drawCart,
         toggleTop,
