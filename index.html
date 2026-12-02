@@ -1125,15 +1125,19 @@
           : s.selected.filter((x) => x !== id);
         save();
       }
+      let shopType = "meal";
+      function setShopType(t) {
+        shopType = t;
+        render();
+      }
       function shopsView() {
         let card = (s) => {
-          let cats = new Set(s.items.map((i) => i.cat).filter(Boolean)).size;
-          return `<section class="panel"><h3>${esc(s.name)}</h3><p>${s.items.length} 個品項${cats ? " · " + cats + " 個分類" : ""}</p>${mapLink(s)}<div class="row"><button onclick="editShop('${s.id}')">編輯菜單</button><button class="danger" onclick="deleteShop('${s.id}')">刪除店家</button></div></section>`;
-        };
-        return `<h2>餐廳與菜單管理</h2>${TYPES.map((t) => {
-          let list = state.shops.filter((x) => x.type === t);
-          return `<div class="row between" style="margin-top:22px"><h3 style="margin:0">${typeName(t)}（${list.length}）</h3><button onclick="newShop('${t}')">＋ 新增${TYPE_LABEL[t]}店家</button></div><div class="grid" style="margin-top:12px">${list.map(card).join("") || '<p class="muted">尚無店家</p>'}</div>`;
-        }).join("")}<section id="editor"></section>`;
+            let cats = new Set(s.items.map((i) => i.cat).filter(Boolean)).size;
+            return `<section class="panel"><h3>${esc(s.name)}</h3><p>${s.items.length} 個品項${cats ? " · " + cats + " 個分類" : ""}</p>${mapLink(s)}<div class="row"><button onclick="editShop('${s.id}')">編輯菜單</button><button class="danger" onclick="deleteShop('${s.id}')">刪除店家</button></div></section>`;
+          },
+          t = shopType,
+          list = state.shops.filter((x) => x.type === t);
+        return `<div class="row between"><h2>餐廳與菜單管理</h2><button onclick="newShop('${t}')">＋ 新增${TYPE_LABEL[t]}店家</button></div><div class="chips">${TYPES.map((k) => `<button type="button" class="chip ${k === t ? "on" : ""}" onclick="setShopType('${k}')">${typeName(k)}<span class="n">${state.shops.filter((x) => x.type === k).length}</span></button>`).join("")}</div><div class="grid">${list.map(card).join("") || '<p class="muted">這個分類還沒有店家，按右上角「＋ 新增」</p>'}</div><section id="editor"></section>`;
       }
       function newShop(type) {
         if (!TYPES.includes(type)) return;
@@ -1152,6 +1156,7 @@
           toppings: [],
         };
         state.shops.push(sh);
+        shopType = type;
         save();
         render();
         editShop(sh.id);
@@ -2452,6 +2457,7 @@
         setSessCat,
         selectCat,
         setRecMode,
+        setShopType,
         toggleStat,
         setRecSource,
         loadArchive,
